@@ -15,6 +15,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("autoroom")
 
 
+def get_jitsi_room_name(room_id: str) -> str:
+    """Extract Jitsi room name from Matrix room_id."""
+    return room_id.lstrip("!").split(":")[0]
+
+
 @dataclass
 class Config:
     homeserver: str
@@ -103,7 +108,7 @@ async def create_temp_room(client: AsyncClient, creator: str, space_id: str, gen
     )
 
     # Add Jitsi voice widget so members can join a persistent voice call
-    jitsi_room_name = room_id.lstrip("!").split(":")[0]
+    jitsi_room_name = get_jitsi_room_name(room_id)
     jitsi_url = f"{JITSI_BASE_URL}/{jitsi_room_name}"
     widget_id = f"jitsi_{uuid.uuid4().hex[:8]}"
     add_jitsi_widget = client.room_put_state(
@@ -294,8 +299,7 @@ def make_message_callback(config: Config, client: AsyncClient):
 
         new_room_id = await create_temp_room(client, event.sender, space_id, alias, label, config.room_name_prefix)
         if new_room_id:
-            jitsi_room_name = new_room_id.lstrip("!").split(":")[0]
-            jitsi_url = f"{JITSI_BASE_URL}/{jitsi_room_name}"
+            jitsi_url = f"{JITSI_BASE_URL}/{get_jitsi_room_name(new_room_id)}"
             await client.room_send(
                 room.room_id,
                 "m.room.message",
