@@ -52,6 +52,11 @@ last_created_at: dict = {}  # sender user_id → monotonic timestamp of last roo
 # so we tell them once per cooldown window and clear it on their next
 # successful trigger.
 cooldown_notified: set = set()
+# "!rooms" only reads state, but every reply is still a message into the
+# generator room — throttle it per sender with the same window as room
+# creation so it can't be used to flood the channel either.
+last_listed_at: dict = {}  # sender user_id → monotonic timestamp of last "!rooms" reply
+ROOMS_COMMAND = "!rooms"
 
 # Optional config.json keys that override the module-level tunables above.
 # Absent keys keep the built-in defaults, so existing configs behave exactly
@@ -96,7 +101,7 @@ async def create_temp_room(client: AsyncClient, creator: str, space_id: str, gen
         return None
 
     room_id = resp.room_id
-    active_rooms[room_id] = {"creator": creator, "space": space_id, "generator": generator_alias, "empty_since": None}
+    active_rooms[room_id] = {"creator": creator, "space": space_id, "generator": generator_alias, "name": name, "empty_since": None}
     rooms_per_generator[generator_alias] = rooms_per_generator.get(generator_alias, 0) + 1
 
     # Add to parent space
@@ -222,6 +227,24 @@ async def check_empty_rooms(client: AsyncClient):
             log.exception("Error while checking for empty rooms; will retry next cycle")
 
 
+def format_active_rooms(generator_alias: str, now: float) -> str:
+    """Build the "!rooms" reply listing this generator's active temp rooms."""
+    rooms = [(rid, meta) for rid, meta in active_rooms.items() if meta.get("generator") == generator_alias]
+    if not rooms:
+        return "No voice rooms are open right now — send any message here to create one."
+    lines = [f"Open voice rooms ({len(rooms)}/{MAX_ACTIVE_ROOMS_PER_GENERATOR}):"]
+    for rid, meta in rooms:
+        status = ""
+        if meta.get("empty_since") is not None:
+            left = max(0, int(EMPTY_ROOM_TIMEOUT - (now - meta["empty_since"])))
+            status = f" (empty, closes in ~{left // 60}m)"
+        lines.append(
+            f"• {meta.get('name') or rid}{status}: https://element.hackatoa.com/#/room/{rid} · "
+            f"voice {JITSI_BASE_URL}/{get_jitsi_room_name(rid)}"
+        )
+    return "\n".join(lines)
+
+
 def make_message_callback(config: Config, client: AsyncClient):
     # Build reverse map: room_id → (space_id, generator_alias)
     # This is populated after the bot resolves aliases at startup
@@ -253,6 +276,22 @@ def make_message_callback(config: Config, client: AsyncClient):
 
         space_id, alias = generator_rooms[room.room_id]
         body = event.body.strip()
+
+        # "!rooms" lists what's already open instead of creating yet another
+        # room. Handled before the create cooldown/cap so it neither consumes
+        # the sender's cooldown nor gets refused when the generator is full.
+        if body.lower() == ROOMS_COMMAND:
+            now = time.monotonic()
+            last = last_listed_at.get(event.sender)
+            if last is not None and now - last < ROOM_CREATE_COOLDOWN:
+                return
+            last_listed_at[event.sender] = now
+            await client.room_send(
+                room.room_id,
+                "m.room.message",
+                {"msgtype": "m.notice", "body": format_active_rooms(alias, now)},
+            )
+            return
 
         # Rate-limit per sender to stop message spam from triggering unbounded
         # room creation (resource exhaustion / invite spam).
