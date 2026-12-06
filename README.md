@@ -14,6 +14,7 @@ Keeps a Matrix space tidy by spinning up temporary voice rooms when needed and c
 - Auto-removal when a room goes empty
 - Self-hosted
 - Tunable empty-room timeout, per-user cooldown and per-generator room cap via `config.json`
+- `!rooms` in a generator room lists its open voice rooms (with Matrix + voice links) instead of creating a new one
 
 ## Tech Stack
 
